@@ -1,7 +1,19 @@
-class Course {
+import 'package:hive/hive.dart';
+
+part 'course.g.dart';
+
+@HiveType(typeId: 0)
+class Course extends HiveObject {
+  @HiveField(0)
   final int id;
+
+  @HiveField(1)
   final String title;
-  final String body; // used as description (JSONPlaceholder field)
+
+  @HiveField(2)
+  final String body;
+
+  @HiveField(3)
   final int userId;
 
   Course({
@@ -13,20 +25,18 @@ class Course {
 
   factory Course.fromJson(Map<String, dynamic> json) {
     return Course(
-      id: json['id'],
-      title: json['title'],
-      body: json['body'],
-      userId: json['userId'],
+      id: json['id'] as int,
+      title: json['title'] as String,
+      body: json['body'] as String,
+      userId: json['userId'] as int,
     );
   }
 
-  Map<String, dynamic> toJson() {
-    return {
-      'title': title,
-      'body': body,
-      'userId': userId,
-    };
-  }
+  Map<String, dynamic> toJson() => {
+        'title': title,
+        'body': body,
+        'userId': userId,
+      };
 
   Course copyWith({int? id, String? title, String? body, int? userId}) {
     return Course(

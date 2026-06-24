@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import '../models/course.dart';
-import '../services/course_service.dart';
+import '../providers/course_provider.dart';
+import '../providers/course_state.dart';
 
 class CoursesScreen extends StatefulWidget {
   const CoursesScreen({super.key});
@@ -10,126 +12,74 @@ class CoursesScreen extends StatefulWidget {
 }
 
 class _CoursesScreenState extends State<CoursesScreen> {
-  final CourseService _courseService = CourseService();
-
-  List<Course> _courses = [];
-  bool _isLoading = false;
-  String? _errorMessage;
+  final _searchController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
-    _fetchCourses();
-  }
-
-  // ── READ ──────────────────────────────────────────────────────────────────
-  Future<void> _fetchCourses() async {
-    setState(() {
-      _isLoading = true;
-      _errorMessage = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      context.read<CourseProvider>().loadCourses();
     });
-    try {
-      final courses = await _courseService.fetchCourses();
-      setState(() => _courses = courses);
-    } catch (e) {
-      setState(() => _errorMessage = e.toString());
-    } finally {
-      setState(() => _isLoading = false);
-    }
   }
 
-  // ── CREATE ────────────────────────────────────────────────────────────────
-  Future<void> _addCourse(String title, String description) async {
-    setState(() => _isLoading = true);
-    try {
-      final newCourse = Course(
-        id: 0,
-        title: title,
-        body: description,
-        userId: 1,
-      );
-      final created = await _courseService.addCourse(newCourse);
-      // JSONPlaceholder returns id=101 for all new posts; prepend to list
-      setState(() => _courses.insert(0, created));
-      _showSnackBar('Course added successfully!', isError: false);
-    } catch (e) {
-      _showSnackBar('Error: $e', isError: true);
-    } finally {
-      setState(() => _isLoading = false);
-    }
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
-  // ── UPDATE ────────────────────────────────────────────────────────────────
-  Future<void> _updateCourse(Course course, String title, String description) async {
-    setState(() => _isLoading = true);
-    try {
-      final updated = await _courseService.updateCourse(
-        course.copyWith(title: title, body: description),
-      );
-      setState(() {
-        final index = _courses.indexWhere((c) => c.id == course.id);
-        if (index != -1) _courses[index] = updated;
-      });
-      _showSnackBar('Course updated successfully!', isError: false);
-    } catch (e) {
-      _showSnackBar('Error: $e', isError: true);
-    } finally {
-      setState(() => _isLoading = false);
-    }
+  // ── Snackbar ──────────────────────────────────────────────────────────────
+  void _showSnackBar(String message, {required bool isError}) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
-  // ── DELETE ────────────────────────────────────────────────────────────────
-  Future<void> _deleteCourse(int id) async {
-    final confirmed = await _showConfirmDialog();
-    if (!confirmed) return;
-
-    setState(() => _isLoading = true);
-    try {
-      await _courseService.deleteCourse(id);
-      setState(() => _courses.removeWhere((c) => c.id == id));
-      _showSnackBar('Course deleted.', isError: false);
-    } catch (e) {
-      _showSnackBar('Error: $e', isError: true);
-    } finally {
-      setState(() => _isLoading = false);
-    }
-  }
-
-  // ── DIALOGS ───────────────────────────────────────────────────────────────
+  // ── Add / Edit Dialog ─────────────────────────────────────────────────────
   void _showCourseDialog({Course? course}) {
-    final titleController = TextEditingController(text: course?.title ?? '');
-    final descController = TextEditingController(text: course?.body ?? '');
+    final titleCtrl = TextEditingController(text: course?.title ?? '');
+    final bodyCtrl = TextEditingController(text: course?.body ?? '');
     final formKey = GlobalKey<FormState>();
-    final isEditing = course != null;
 
     showDialog(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(isEditing ? 'Edit Course' : 'Add Course'),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(
+          course == null ? 'Add Course' : 'Edit Course',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
         content: Form(
           key: formKey,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               TextFormField(
-                controller: titleController,
+                controller: titleCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Course Title',
                   border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.title),
                 ),
                 validator: (v) =>
                     (v == null || v.trim().isEmpty) ? 'Title is required' : null,
               ),
               const SizedBox(height: 12),
               TextFormField(
-                controller: descController,
+                controller: bodyCtrl,
                 decoration: const InputDecoration(
                   labelText: 'Description',
                   border: OutlineInputBorder(),
+                  prefixIcon: Icon(Icons.description),
                 ),
                 maxLines: 3,
-                validator: (v) =>
-                    (v == null || v.trim().isEmpty) ? 'Description is required' : null,
+                validator: (v) => (v == null || v.trim().isEmpty)
+                    ? 'Description is required'
+                    : null,
               ),
             ],
           ),
@@ -143,75 +93,91 @@ class _CoursesScreenState extends State<CoursesScreen> {
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF1565C0),
               foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(8)),
             ),
-            onPressed: () {
+            onPressed: () async {
               if (!formKey.currentState!.validate()) return;
               Navigator.pop(ctx);
-              if (isEditing) {
-                _updateCourse(course, titleController.text.trim(), descController.text.trim());
+              final provider = context.read<CourseProvider>();
+              String? error;
+              if (course == null) {
+                error = await provider.addCourse(
+                  titleCtrl.text.trim(),
+                  bodyCtrl.text.trim(),
+                );
               } else {
-                _addCourse(titleController.text.trim(), descController.text.trim());
+                error = await provider.updateCourse(
+                  course,
+                  titleCtrl.text.trim(),
+                  bodyCtrl.text.trim(),
+                );
+              }
+              if (error != null) {
+                _showSnackBar(error, isError: true);
+              } else {
+                _showSnackBar(
+                  course == null ? 'Course added!' : 'Course updated!',
+                  isError: false,
+                );
               }
             },
-            child: Text(isEditing ? 'Update' : 'Add'),
+            child: Text(course == null ? 'Add' : 'Update'),
           ),
         ],
       ),
     );
   }
 
-  Future<bool> _showConfirmDialog() async {
-    return await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Delete Course'),
-            content: const Text('Are you sure you want to delete this course?'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancel'),
-              ),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.red,
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Delete'),
-              ),
-            ],
+  // ── Delete Confirm ────────────────────────────────────────────────────────
+  Future<void> _confirmDelete(int id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Delete Course'),
+        content: const Text('Are you sure? This action cannot be undone.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
           ),
-        ) ??
-        false;
-  }
-
-  void _showSnackBar(String message, {required bool isError}) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor: isError ? Colors.red.shade700 : Colors.green.shade700,
-        behavior: SnackBarBehavior.floating,
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.red,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
       ),
     );
+    if (confirmed == true) {
+      final error = await context.read<CourseProvider>().deleteCourse(id);
+      if (error != null) {
+        _showSnackBar(error, isError: true);
+      } else {
+        _showSnackBar('Course deleted.', isError: false);
+      }
+    }
   }
 
-  // ── UI ────────────────────────────────────────────────────────────────────
+  // ── Build ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: const Color(0xFFF5F7FA),
       appBar: AppBar(
-        title: const Text(
-          'Courses',
-          style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-        ),
+        title: const Text('Courses',
+            style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
         backgroundColor: const Color(0xFF1565C0),
         iconTheme: const IconThemeData(color: Colors.white),
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Refresh',
-            onPressed: _fetchCourses,
+            onPressed: () => context.read<CourseProvider>().loadCourses(),
           ),
         ],
       ),
@@ -222,64 +188,192 @@ class _CoursesScreenState extends State<CoursesScreen> {
         icon: const Icon(Icons.add),
         label: const Text('Add Course'),
       ),
-      body: _buildBody(),
+      body: Column(
+        children: [
+          _buildSearchBar(),
+          Expanded(child: _buildBody()),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchBar() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: TextField(
+        controller: _searchController,
+        onChanged: (q) => context.read<CourseProvider>().setSearchQuery(q),
+        decoration: InputDecoration(
+          hintText: 'Search courses...',
+          prefixIcon: const Icon(Icons.search, color: Color(0xFF1565C0)),
+          suffixIcon: _searchController.text.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.clear),
+                  onPressed: () {
+                    _searchController.clear();
+                    context.read<CourseProvider>().setSearchQuery('');
+                  },
+                )
+              : null,
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide.none,
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.grey.shade200),
+          ),
+        ),
+      ),
     );
   }
 
   Widget _buildBody() {
-    if (_isLoading) {
-      return const Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            CircularProgressIndicator(color: Color(0xFF1565C0)),
-            SizedBox(height: 16),
-            Text('Loading courses...', style: TextStyle(color: Colors.grey)),
-          ],
-        ),
-      );
-    }
+    return Consumer<CourseProvider>(
+      builder: (ctx, provider, _) {
+        final state = provider.state;
 
-    if (_errorMessage != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
+        // Loading — but still show stale list underneath if we have one
+        if (state.status == CourseStatus.loading && state.courses.isEmpty) {
+          return const Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CircularProgressIndicator(color: Color(0xFF1565C0)),
+                SizedBox(height: 16),
+                Text('Loading courses...',
+                    style: TextStyle(color: Colors.grey)),
+              ],
+            ),
+          );
+        }
+
+        // Error with no data
+        if (state.hasError && state.courses.isEmpty) {
+          return _buildErrorState(state.errorMessage ?? 'Unknown error');
+        }
+
+        final courses = provider.filteredCourses;
+
+        return RefreshIndicator(
+          color: const Color(0xFF1565C0),
+          onRefresh: () => provider.loadCourses(),
           child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(Icons.error_outline, color: Colors.red, size: 64),
-              const SizedBox(height: 16),
-              Text(
-                _errorMessage!,
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.red),
-              ),
-              const SizedBox(height: 24),
-              ElevatedButton.icon(
-                onPressed: _fetchCourses,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Retry'),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF1565C0),
-                  foregroundColor: Colors.white,
+              // Cache / offline banner
+              if (state.isFromCache) _buildCacheBanner(),
+              // Loading shimmer bar while refreshing with existing data
+              if (state.isLoading)
+                const LinearProgressIndicator(
+                  color: Color(0xFF1565C0),
+                  backgroundColor: Color(0xFFBBDEFB),
                 ),
+              if (state.hasError && state.courses.isNotEmpty)
+                _buildInlineError(state.errorMessage!),
+              Expanded(
+                child: courses.isEmpty
+                    ? _buildEmptyState()
+                    : ListView.builder(
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                        itemCount: courses.length,
+                        itemBuilder: (ctx, i) => _buildCourseCard(courses[i]),
+                      ),
               ),
             ],
           ),
+        );
+      },
+    );
+  }
+
+  Widget _buildCacheBanner() {
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFFFFF8E1),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: const Row(
+        children: [
+          Icon(Icons.wifi_off, size: 16, color: Color(0xFFF57F17)),
+          SizedBox(width: 8),
+          Text(
+            'You\'re offline — showing cached data',
+            style: TextStyle(
+                color: Color(0xFFF57F17),
+                fontSize: 12,
+                fontWeight: FontWeight.w500),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInlineError(String message) {
+    return Container(
+      width: double.infinity,
+      color: const Color(0xFFFFEBEE),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Row(
+        children: [
+          const Icon(Icons.warning_amber, size: 16, color: Colors.red),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(message,
+                style: const TextStyle(color: Colors.red, fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildErrorState(String message) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(Icons.cloud_off, color: Colors.red, size: 64),
+            const SizedBox(height: 16),
+            Text(message,
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.red)),
+            const SizedBox(height: 24),
+            ElevatedButton.icon(
+              onPressed: () => context.read<CourseProvider>().loadCourses(),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF1565C0),
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
         ),
-      );
-    }
+      ),
+    );
+  }
 
-    if (_courses.isEmpty) {
-      return const Center(
-        child: Text('No courses found. Tap + to add one.'),
-      );
-    }
-
-    return ListView.builder(
-      padding: const EdgeInsets.all(16),
-      itemCount: _courses.length,
-      itemBuilder: (ctx, index) => _buildCourseCard(_courses[index]),
+  Widget _buildEmptyState() {
+    return ListView(
+      children: const [
+        SizedBox(height: 80),
+        Icon(Icons.school_outlined, size: 80, color: Colors.grey),
+        SizedBox(height: 16),
+        Text('No courses found',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+                color: Colors.grey)),
+        SizedBox(height: 8),
+        Text('Tap + to add your first course',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.grey)),
+      ],
     );
   }
 
@@ -296,7 +390,8 @@ class _CoursesScreenState extends State<CoursesScreen> {
             Row(
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: const Color(0xFF1565C0).withOpacity(0.1),
                     borderRadius: BorderRadius.circular(6),
@@ -304,45 +399,37 @@ class _CoursesScreenState extends State<CoursesScreen> {
                   child: Text(
                     'ID: ${course.id}',
                     style: const TextStyle(
-                      fontSize: 11,
-                      color: Color(0xFF1565C0),
-                      fontWeight: FontWeight.w600,
-                    ),
+                        fontSize: 11,
+                        color: Color(0xFF1565C0),
+                        fontWeight: FontWeight.w600),
                   ),
                 ),
                 const Spacer(),
                 IconButton(
-                  icon: const Icon(Icons.edit, size: 20, color: Color(0xFF1565C0)),
+                  icon: const Icon(Icons.edit, size: 20,
+                      color: Color(0xFF1565C0)),
                   tooltip: 'Edit',
                   onPressed: () => _showCourseDialog(course: course),
                 ),
                 IconButton(
                   icon: const Icon(Icons.delete, size: 20, color: Colors.red),
                   tooltip: 'Delete',
-                  onPressed: () => _deleteCourse(course.id),
+                  onPressed: () => _confirmDelete(course.id),
                 ),
               ],
             ),
             const SizedBox(height: 8),
-            Text(
-              course.title,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-                color: Color(0xFF1A1A2E),
-              ),
-            ),
+            Text(course.title,
+                style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF1A1A2E))),
             const SizedBox(height: 6),
-            Text(
-              course.body,
-              style: const TextStyle(
-                fontSize: 13,
-                color: Colors.grey,
-                height: 1.4,
-              ),
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-            ),
+            Text(course.body,
+                style: const TextStyle(
+                    fontSize: 13, color: Colors.grey, height: 1.4),
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis),
           ],
         ),
       ),
